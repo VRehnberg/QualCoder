@@ -1,0 +1,144 @@
+name: Build macOS DMG (Apple‑silicon)
+
+# ----------------------------------------------------------------------
+# Triggers
+# ----------------------------------------------------------------------
+on:
+  push:
+    tags:
+      - 'v*'                     # Build on version tags, e.g. v1.2.3
+  workflow_dispatch:            # Allow manual runs from the UI
+
+# ----------------------------------------------------------------------
+# Job definition
+# ----------------------------------------------------------------------
+jobs:
+  build-dmg-arm:
+    # Apple‑silicon runner (macOS 14 / Sonoma as of 2025)
+    runs-on: macos-latest
+
+    # Prevent overlapping builds (useful for CI resources)
+    concurrency:
+      group: dmg-build-arm
+      cancel-in-progress: true
+
+    steps:
+      # ------------------------------------------------------------------
+      # Checkout repository
+      # ------------------------------------------------------------------
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # Needed for version tags, etc.
+
+      # ------------------------------------------------------------------
+      # Set up Python (adjust version if required)
+      # ------------------------------------------------------------------
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      # ------------------------------------------------------------------
+      # Install Homebrew utilities (create‑dmg) and PyInstaller
+      # ------------------------------------------------------------------
+      - name: Install Homebrew dependencies
+        run: |
+          brew update
+          brew install create-dmg
+          pip install --upgrade pyinstaller
+
+      # ------------------------------------------------------------------
+      # Install project‑specific Python requirements
+      # ------------------------------------------------------------------
+      - name: Install Python dependencies
+        run: |
+          if [[ -f requirements.txt ]]; then
+            pip install -r requirements.txt
+          fi
+
+      # ------------------------------------------------------------------
+      # Build the macOS .app bundle with PyInstaller
+      # ------------------------------------------------------------------
+      #   --windowed          : GUI app – no console window
+      #   --name Qualcoder    : name of the .app bundle
+      #   --target-arch arm64 : produce an ARM‑only binary (use universal2 for both)
+      #   --add-data          : include extra resources (icons, data, …)
+      # ------------------------------------------------------------------
+      - name: Build .app bundle (ARM64)
+        env:
+          PYINSTALLER_ARCH: arm64
+        run: |
+          pyinstaller \
+            --windowed \
+            --name Qualcoder \
+            --target-arch arm64 \
+            --add-data "icons:icons" \
+            src/qualcoder/__main__.py
+
+      # ------------------------------------------------------------------
+      # Prepare staging directory for the DMG
+      # ------------------------------------------------------------------
+      - name: Prepare DMG staging folder
+        run: |
+          mkdir -p dist/dmg
+          rm -rf dist/dmg/*
+
+          # Copy the generated .app bundle
+          cp -a "dist/Qualcoder.app" dist/dmg/
+
+          # The original script also copies a second binary named QualCoder.
+          # If you do not have a separate binary, you can copy the .app again
+          # or omit this line.
+          cp -a "dist/Qualcoder.app" dist/dmg/__main__
+
+      # ------------------------------------------------------------------
+      # Create the DMG using create‑dmg
+      # ------------------------------------------------------------------
+      - name: Build DMG
+        env:
+          VOLNAME: "QualCoder"
+          VOLICON: "icons/qualcoder.icns"
+        run: |
+          # Remove any previous DMG
+          rm -f dist/QualCoder.dmg
+
+          create-dmg \
+            --volname "$VOLNAME" \
+            --volicon "$VOLICON" \
+            --window-pos 200 120 \
+            --window-size 600 300 \
+            --icon-size 100 \
+            --icon "Qualcoder.app" 175 120 \
+            --hide-extension "Qualcoder.app" \
+            --app-drop-link 425 120 \
+            "dist/QualCoder.dmg" \
+            "dist/dmg/"
+
+      # ------------------------------------------------------------------
+      # Upload DMG as a workflow artifact
+      # ------------------------------------------------------------------
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QualCoder-arm64.dmg
+          path: dist/QualCoder.dmg
+          retention-days: 7
+
+      # ------------------------------------------------------------------
+      # (Optional) Publish DMG as a GitHub Release asset
+      # ------------------------------------------------------------------
+      # This step runs only when the workflow is triggered by a tag.
+      # The Release will be created/updated with the same tag name.
+      # ------------------------------------------------------------------
+      - name: Create / update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "QualCoder ${{ github.ref_name }} (macOS ARM)"
+          files: dist/QualCoder.dmg
+          generate_release_notes: true
+          draft: false
+          prerelease: false
